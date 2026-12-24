@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChattingOnline - P2P Secure Chat</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #121214; color: #e1e1e6;
+      display: flex; justify-content: center; align-items: center;
+      height: 100vh; overflow: hidden;
+    }
+
+    #app {
+      width: 100%; max-width: 600px; height: 90vh;
+      background: #202024; border-radius: 12px;
+      display: flex; flex-direction: column;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      border: 1px solid #323238;
+    }
+
+    /* Header */
+    header {
+      padding: 16px; border-bottom: 1px solid #323238;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .status-dot {
+      display: inline-block; width: 10px; height: 10px;
+      border-radius: 50%; background: #ff5555; margin-right: 6px;
+    }
+    .status-dot.online { background: #04d361; }
+
+    /* Lobby View */
+    #lobby {
+      flex: 1; display: flex; flex-direction: column;
+      justify-content: center; align-items: center; padding: 20px; text-align: center;
+    }
+    input, button {
+      font-family: inherit; font-size: 14px;
+      padding: 12px 16px; border-radius: 6px; outline: none; border: none;
+    }
+    input {
+      background: #121214; border: 1px solid #323238;
+      color: white; width: 100%; max-width: 320px; margin-bottom: 12px;
+    }
+    input:focus { border-color: #8257e5; }
+    button {
+      background: #8257e5; color: white; cursor: pointer;
+      font-weight: bold; width: 100%; max-width: 320px; transition: 0.2s;
+    }
+    button:hover { background: #9466ff; }
+
+    /* Chat Room View */
+    #chat-room { flex: 1; display: none; flex-direction: column; overflow: hidden; }
+    #invite-box {
+      background: #29292e; padding: 8px 16px; font-size: 12px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    #invite-box button { width: auto; padding: 6px 12px; font-size: 12px; }
+
+    #messages {
+      flex: 1; padding: 16px; overflow-y: auto; display: flex;
+      flex-direction: column; gap: 10px;
+    }
+    .msg {
+      max-width: 80%; padding: 10px 14px; border-radius: 8px;
+      font-size: 14px; line-height: 1.4; word-break: break-word;
+    }
+    .msg.me { align-self: flex-end; background: #8257e5; color: white; }
+    .msg.peer { align-self: flex-start; background: #29292e; color: #e1e1e6; }
+    .msg.system { align-self: center; background: none; color: #7c7c8a; font-size: 12px; }
+    .msg-meta { font-size: 10px; opacity: 0.6; margin-bottom: 2px; }
+
+    #input-bar {
+      padding: 12px; border-top: 1px solid #323238;
+      display: flex; gap: 8px; background: #121214;
+    }
+    #input-bar input { margin-bottom: 0; flex: 1; }
+    #input-bar button { width: auto; padding: 0 20px; }
+  </style>
+  <!-- 引入免费开源的 PeerJS 官方库 -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+</head>
+<body>
+
+  <div id="app">
+    <header>
+      <div>
+        <span id="dot" class="status-dot"></span>
+        <span id="status-text" style="font-weight: 600; font-size: 14px;">Connecting to Network...</span>
+      </div>
+      <span style="font-size: 12px; color: #7c7c8a;">P2P Encrypted</span>
+    </header>
+
+    <!-- 1. 大厅（设置昵称 / 建房） -->
+    <div id="lobby">
+      <h2 style="margin-bottom: 8px;">🔒 ChattingOnline</h2>
+      <p style="color: #a8a8b3; font-size: 13px; margin-bottom: 24px;">Serverless, P2P Private Instant Messaging</p>
+      
+      <input type="text" id="username" placeholder="Your Nickname (e.g. Alex)" maxlength="15" />
+      <button id="btn-enter" onclick="joinOrCreateRoom()">Start Chat</button>
+    </div>
+
+    <!-- 2. 聊天界面 -->
+    <div id="chat-room">
+      <div id="invite-box">
+        <span style="color: #a8a8b3;">Share room link to your friend:</span>
+        <button onclick="copyRoomLink()">📋 Copy Link</button>
+      </div>
+
+      <div id="messages"></div>
+
+      <div id="input-bar">
+        <input type="text" id="msg-input" placeholder="Type a secure message..." autocomplete="off" />
+        <button onclick="sendMsg()">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    const targetRoomId = urlParams.get('room');
+
+    let peer = null;
+    let activeConn = null;
+    let myNickname = 'Anonymous';
+
+    // 1. 初始化免费 P2P 节点
+    peer = new Peer();
+
+    peer.on('open', (id) => {
+      document.getElementById('dot').className = 'status-dot online';
+      document.getElementById('status-text').innerText = targetRoomId ? 'Room Detected' : 'Ready to Host';
+      if (targetRoomId) {
+        document.getElementById('btn-enter').innerText = 'Join Private Room';
+      }
+    });
+
+    // 作为房主：监听别人连入
+    peer.on('connection', (conn) => {
+      setupConnection(conn);
+      appendMessage('system', 'Someone connected to your room!');
+    });
+
+    peer.on('error', (err) => {
+      console.error(err);
+      appendMessage('system', 'P2P Error: ' + err.type);
+    });
+
+    // 2. 加入 / 创建逻辑
+    function joinOrCreateRoom() {
+      const nameInput = document.getElementById('username').value.trim();
+      if (!nameInput) return alert('Please choose a nickname!');
+      myNickname = nameInput;
+
+      document.getElementById('lobby').style.display = 'none';
+      document.getElementById('chat-room').style.display = 'flex';
+
+      if (targetRoomId) {
+        // 我是加入者：去连接房主
+        appendMessage('system', 'Connecting to host...');
+        const conn = peer.connect(targetRoomId);
+        setupConnection(conn);
+      } else {
+        // 我是房主：当前链接即为房间号
+        const roomUrl = `${window.location.origin}${window.location.pathname}?room=${peer.id}`;
+        window.history.pushState({}, '', roomUrl);
+        appendMessage('system', 'Room created! Waiting for friend to connect...');
+      }
+    }
+
+    // 3. 通用连接通道绑定
+    function setupConnection(conn) {
+      activeConn = conn;
+
+      conn.on('open', () => {
+        document.getElementById('status-text').innerText = 'Connected via P2P';
+        appendMessage('system', 'P2P Direct link established safely! 🚀');
+      });
+
+      // 收到朋友发来的消息
+      conn.on('data', (data) => {
+        if (data.type === 'chat') {
+          appendMessage('peer', data.text, data.sender);
+        }
+      });
+
+      conn.on('close', () => {
+        document.getElementById('status-text').innerText = 'Peer Disconnected';
+        appendMessage('system', 'Friend has left the chat.');
+        activeConn = null;
+      });
+    }
+
+    // 4. 发送消息
+    function sendMsg() {
+      const input = document.getElementById('msg-input');
+      const text = input.value.trim();
+      if (!text) return;
+
+      if (!activeConn || !activeConn.open) {
+        alert('Waiting for a friend to connect first!');
+        return;
+      }
+
+      // 通过 P2P 通道发送数据
+      activeConn.send({
+        type: 'chat',
+        sender: myNickname,
+        text: text
+      });
+
+      appendMessage('me', text, myNickname);
+      input.value = '';
+      input.focus();
+    }
+
+    document.getElementById('msg-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendMsg();
+    });
+
+    // 5. 渲染消息与复制链接
+    function appendMessage(type, text, sender = '') {
+      const msgs = document.getElementById('messages');
+      const div = document.createElement('div');
+      div.className = `msg ${type}`;
+
+      if (type === 'system') {
+        div.innerText = text;
+      } else {
+        div.innerHTML = `<div class="msg-meta">${sender}</div>${escapeHTML(text)}`;
+      }
+
+      msgs.appendChild(div);
+      msgs.scrollTop = msgs.scrollHeight;
+    }
+
+    function copyRoomLink() {
+      navigator.clipboard.writeText(window.location.href);
+      alert('Room Link Copied! Send it to your friend.');
+    }
+
+    function escapeHTML(str) {
+      return str.replace(/[&<>'"]/g, 
+        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+      );
+    }
+  </script>
+</body>
+</html>
